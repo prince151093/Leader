@@ -119,7 +119,7 @@ if (!dashboardCommandAnalytics || typeof dashboardCommandAnalytics !== "object" 
 // Migrate the older boolean format while retaining existing root-level policies as global defaults.
 if (typeof dashboardCommandSettings.giveaway === "boolean") dashboardCommandSettings.giveaway = { enabled: dashboardCommandSettings.giveaway };
 const PREFIX_COMMAND_NAMES = [
-  "activity", "addinsta", "afk", "autoroles", "ban", "channellog", "clear", "clearautoroles", "commands", "giverole", "insta", "kick", "listas", "lock", "memberlog", "messagelog", "modalertstatus", "modalerttest", "modpdf", "modlogs", "mute", "progress", "rank", "chatrank", "chatleaderboard", "chatlb", "purge", "removeas", "removeautorole", "removeinsta", "removemedia", "removerole", "resetalert", "rolelog", "setalerttime", "setas", "setasprogressviewchannel", "setautorole", "setchannellog", "setchatmod", "setdailyreportrole", "setmainchannel", "setmedia", "setmemberlog", "setmessagelog", "setminreqchat", "setminreqvc", "setmodalert", "setmodlogs", "setnick", "setrolelog", "setvcmod", "setvoicelog", "slowmode", "timeout", "unban", "undeveloper", "unlock", "unmute", "untimeout", "unwarn", "voicelog", "warn", "warns", "w", "setspecialwelcomechannel"
+  "activity", "addinsta", "afk", "autoroles", "ban", "channellog", "clear", "clearautoroles", "commands", "giverole", "insta", "kick", "listas", "lock", "memberlog", "messagelog", "modalertstatus", "modalerttest", "modpdf", "modlogs", "mute", "progress", "rank", "chatrank", "chatleaderboard", "chatlb", "perks", "purge", "removeas", "removeautorole", "removeinsta", "removemedia", "removerole", "resetalert", "rolelog", "setalerttime", "setas", "setasprogressviewchannel", "setautorole", "setchannellog", "setchatmod", "setdailyreportrole", "setmainchannel", "setmedia", "setmemberlog", "setmessagelog", "setminreqchat", "setminreqvc", "setmodalert", "setmodlogs", "setnick", "setrolelog", "setvcmod", "setvoicelog", "slowmode", "timeout", "unban", "undeveloper", "unlock", "unmute", "untimeout", "unwarn", "voicelog", "warn", "warns", "w", "setspecialwelcomechannel"
 ];
 const COMMAND_DEFAULT_DENIAL = "{user}, you don't have permission to use `{command}`.";
 const commandCooldowns = new Map();
@@ -2658,6 +2658,62 @@ client.on(
         return `**${index + 1}.** ${user ? user.username : "Unknown member"} — Level **${entry.level} ${entry.title}** · ${entry.messages.toLocaleString("en-US")} messages`;
       }));
       await message.reply({ embeds: [new EmbedBuilder().setColor(0x8B78FF).setTitle("🏆 Chat Level Leaderboard").setDescription(lines.join("\n")).setFooter({ text: "LEADER • Top 10 members" })] }).catch(() => {});
+      return;
+    }
+
+    if (lowerContent === "?perks") {
+      const profile = getChatLevelProfile(message.guild.id, message.author.id);
+      const perks = [
+        { level: 1, title: "Newcomer", messages: 0, reward: "Chat rank profile" },
+        { level: 5, title: "Active Member", messages: 150, reward: "Custom rank colour" },
+        { level: 10, title: "Regular", messages: 400, reward: "Exclusive chat badge" },
+        { level: 15, title: "Contributor", messages: 850, reward: "Access to exclusive lounge" },
+        { level: 20, title: "Established Member", messages: 1400, reward: "Custom nickname colour" },
+        { level: 25, title: "Veteran", messages: 2150, reward: "Veteran badge + priority in community activities" },
+        { level: 30, title: "Elite Member", messages: 3150, reward: "Elite lounge + exclusive profile frame" },
+        { level: 35, title: "Distinguished Member", messages: 4400, reward: "Special announcement recognition" },
+        { level: 40, title: "Executive", messages: 6000, reward: "Gameplay with CTC KING LIVE in Free Fire" },
+        { level: 45, title: "Icon", messages: 7850, reward: "Icon badge + special community recognition" },
+        { level: 50, title: "Legend", messages: 10000, reward: "Free Fire friend request from CTC KING LIVE" }
+      ];
+      const unlocked = perks.filter(item => profile.messages >= item.messages);
+      const locked = perks.filter(item => profile.messages < item.messages);
+      const makeEmbed = view => {
+        const visible = view === "unlocked" ? unlocked : view === "locked" ? locked : perks;
+        const heading = view === "unlocked" ? "Unlocked Perks" : view === "locked" ? "Locked Perks" : "All Chat Level Perks";
+        const body = visible.map(item => {
+          const isUnlocked = profile.messages >= item.messages;
+          const state = isUnlocked ? "🟢 **UNLOCKED**" : "🔒 **LOCKED**";
+          return `${state} · **Level ${item.level} — ${item.title}**\n${item.reward}\nRequired: **${item.messages.toLocaleString("en-US")} eligible messages**`;
+        }).join("\n\n") || "Nothing to display.";
+        return new EmbedBuilder()
+          .setColor(view === "unlocked" ? 0x35B779 : view === "locked" ? 0x64748B : 0x8B78FF)
+          .setTitle(`🎁 LEADER Rewards Center · ${heading}`)
+          .setDescription(`Your progress: **${profile.messages.toLocaleString("en-US")} / 10,000** eligible messages\nCurrent rank: **Level ${profile.level} — ${profile.title}**\n\n${body}`)
+          .setFooter({ text: "LEADER • Use ?rank to view your chat progress" });
+      };
+      const buttons = view => new ActionRowBuilder().addComponents(
+        new ButtonBuilder().setCustomId(`chatperks_all_${message.author.id}`).setLabel("All Perks").setStyle(view === "all" ? ButtonStyle.Primary : ButtonStyle.Secondary),
+        new ButtonBuilder().setCustomId(`chatperks_unlocked_${message.author.id}`).setLabel("Unlocked").setStyle(view === "unlocked" ? ButtonStyle.Success : ButtonStyle.Secondary),
+        new ButtonBuilder().setCustomId(`chatperks_locked_${message.author.id}`).setLabel("Locked").setStyle(view === "locked" ? ButtonStyle.Danger : ButtonStyle.Secondary)
+      );
+      const sent = await message.reply({ embeds: [makeEmbed("all")], components: [buttons("all")] }).catch(() => null);
+      if (!sent) return;
+      const collector = sent.createMessageComponentCollector({ time: 5 * 60 * 1000 });
+      collector.on("collect", async interaction => {
+        if (interaction.user.id !== message.author.id) {
+          await interaction.reply({ content: "These perk controls belong to the member who opened this menu. Use `?perks` to open your own.", ephemeral: true }).catch(() => {});
+          return;
+        }
+        const [, view] = interaction.customId.match(/^chatperks_(all|unlocked|locked)_/) || [];
+        if (!view) return interaction.deferUpdate().catch(() => {});
+        await interaction.update({ embeds: [makeEmbed(view)], components: [buttons(view)] }).catch(() => {});
+      });
+      collector.on("end", async () => {
+        await sent.edit({ components: [new ActionRowBuilder().addComponents(
+          new ButtonBuilder().setCustomId(`chatperks_expired_${message.author.id}`).setLabel("Menu expired · use ?perks again").setStyle(ButtonStyle.Secondary).setDisabled(true)
+        )] }).catch(() => {});
+      });
       return;
     }
 
