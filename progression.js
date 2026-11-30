@@ -11,6 +11,20 @@ try {
 const DATA_FILE = path.join(__dirname, "progression-data.json");
 const { persistJsonFile } = require("./persistent-json");
 const TIME_ZONE = process.env.PROGRESSION_TIMEZONE || "Asia/Kolkata";
+const CHAT_LEVELS = [
+  { level: 1, title: "Newcomer", messages: 0 },
+  { level: 5, title: "Active Member", messages: 150 },
+  { level: 10, title: "Regular", messages: 400 },
+  { level: 15, title: "Contributor", messages: 850 },
+  { level: 20, title: "Established Member", messages: 1400 },
+  { level: 25, title: "Veteran", messages: 2150 },
+  { level: 30, title: "Elite Member", messages: 3150 },
+  { level: 35, title: "Distinguished Member", messages: 4400 },
+  { level: 40, title: "Executive", messages: 6000 },
+  { level: 45, title: "Icon", messages: 7850 },
+  { level: 50, title: "Legend", messages: 10000 }
+];
+const CHAT_MESSAGE_COOLDOWN_MS = 60 * 1000;
 
 let data = {};
 let saveTimer = null;
@@ -78,6 +92,7 @@ function ensureGuild(guildId) {
   if (!guild.days) guild.days = {};
   if (!guild.activeVC) guild.activeVC = {};
   if (!guild.settings) guild.settings = {};
+  if (!guild.chatLevels) guild.chatLevels = {};
   return guild;
 }
 
@@ -247,6 +262,73 @@ function setTopGaragesChannel(guildId, channelId) {
 
 function getProgressSettings(guildId) {
   return { ...getSettings(guildId) };
+}
+
+
+function getChatLevelForMessages(totalMessages) {
+  const total = Math.max(0, Number(totalMessages) || 0);
+  let lower = CHAT_LEVELS[0];
+  for (let i = 1; i < CHAT_LEVELS.length; i++) {
+    const upper = CHAT_LEVELS[i];
+    if (total < upper.messages) {
+      const fraction = (total - lower.messages) / (upper.messages - lower.messages);
+      return Math.min(upper.level - 1, lower.level + Math.floor(fraction * (upper.level - lower.level)));
+    }
+    lower = upper;
+  }
+  return 50;
+}
+
+function getChatLevelTitle(level) {
+  let title = CHAT_LEVELS[0].title;
+  for (const item of CHAT_LEVELS) if (level >= item.level) title = item.title;
+  return title;
+}
+
+function recordChatLevelMessage(guildId, userId, now = Date.now()) {
+  const guild = ensureGuild(guildId);
+  const id = String(userId);
+  const user = guild.chatLevels[id] || (guild.chatLevels[id] = { messages: 0, lastEligibleAt: 0, level: 1 });
+  if (now - Number(user.lastEligibleAt || 0) < CHAT_MESSAGE_COOLDOWN_MS) return null;
+  const isFirstMessage = Number(user.messages || 0) === 0;
+  const oldLevel = Number(user.level || 1);
+  user.lastEligibleAt = now;
+  user.messages = Math.min(10000, Number(user.messages || 0) + 1);
+  user.level = getChatLevelForMessages(user.messages);
+  saveProgression();
+  if (user.level > oldLevel || isFirstMessage) {
+    const milestone = isFirstMessage && user.level === 1
+      ? CHAT_LEVELS[0]
+      : ([...CHAT_LEVELS].reverse().find(item => item.level <= user.level && item.level > oldLevel) || null);
+    return { userId: id, messages: user.messages, oldLevel, level: user.level, title: getChatLevelTitle(user.level), milestone };
+  }
+  return { userId: id, messages: user.messages, oldLevel, level: user.level, title: getChatLevelTitle(user.level), milestone: null };
+}
+
+function getChatLevelProfile(guildId, userId) {
+  const user = ensureGuild(guildId).chatLevels[String(userId)] || { messages: 0, level: 1 };
+  const level = Number(user.level || 1);
+  const next = CHAT_LEVELS.find(item => item.level > level) || null;
+  const previousMilestone = [...CHAT_LEVELS].reverse().find(item => item.level <= level) || CHAT_LEVELS[0];
+  return { userId: String(userId), messages: Number(user.messages || 0), level, title: getChatLevelTitle(level), nextLevel: next?.level || null, nextTitle: next?.title || null, messagesToNext: next ? Math.max(0, next.messages - Number(user.messages || 0)) : 0, nextMilestoneMessages: next?.messages || 10000, currentMilestone: previousMilestone.level };
+}
+
+function getChatLevelLeaderboard(guildId, limit = 10) {
+  const guild = ensureGuild(guildId);
+  return Object.entries(guild.chatLevels).map(([userId, user]) => ({ userId, messages: Number(user.messages || 0), level: Number(user.level || 1), title: getChatLevelTitle(Number(user.level || 1)) })).sort((a, b) => b.level - a.level || b.messages - a.messages).slice(0, Math.max(1, Math.min(25, limit)));
+}
+
+function setChatLevelRoles(guildId, roleMap) {
+  const settings = getSettings(guildId);
+  settings.chatLevelRoles = Object.fromEntries(CHAT_LEVELS.map(item => [String(item.level), String(roleMap?.[String(item.level)] || "")]));
+  saveProgression();
+  return { ...settings.chatLevelRoles };
+}
+
+function getChatLevelConfig(guildId) {
+  const settings = getSettings(guildId);
+  const configured = settings.chatLevelRoles && typeof settings.chatLevelRoles === "object" ? settings.chatLevelRoles : {};
+  return { roles: Object.fromEntries(CHAT_LEVELS.map(item => [String(item.level), String(configured[String(item.level)] || "")])), milestones: CHAT_LEVELS.map(item => ({ ...item })) };
 }
 
 function markDailyReportSent(guildId, dayKey) {
@@ -454,6 +536,12 @@ module.exports = {
   setProgressViewChannel,
   setTopGaragesChannel,
   getProgressSettings,
+  CHAT_LEVELS,
+  recordChatLevelMessage,
+  getChatLevelProfile,
+  getChatLevelLeaderboard,
+  getChatLevelConfig,
+  setChatLevelRoles,
   markDailyReportSent,
   wasDailyReportSent,
   dateKey,
