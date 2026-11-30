@@ -73,6 +73,11 @@ const {
   setDailyReportRole,
   setProgressViewChannel,
   getProgressSettings,
+  getChatLevelConfig,
+  recordChatLevelMessage,
+  getChatLevelProfile,
+  getChatLevelLeaderboard,
+  setChatLevelRoles,
   markDailyReportSent,
   wasDailyReportSent,
   previousDayKey,
@@ -114,7 +119,7 @@ if (!dashboardCommandAnalytics || typeof dashboardCommandAnalytics !== "object" 
 // Migrate the older boolean format while retaining existing root-level policies as global defaults.
 if (typeof dashboardCommandSettings.giveaway === "boolean") dashboardCommandSettings.giveaway = { enabled: dashboardCommandSettings.giveaway };
 const PREFIX_COMMAND_NAMES = [
-  "activity", "addinsta", "afk", "autoroles", "ban", "channellog", "clear", "clearautoroles", "commands", "giverole", "insta", "kick", "listas", "lock", "memberlog", "messagelog", "modalertstatus", "modalerttest", "modpdf", "modlogs", "mute", "progress", "purge", "removeas", "removeautorole", "removeinsta", "removemedia", "removerole", "resetalert", "rolelog", "setalerttime", "setas", "setasprogressviewchannel", "setautorole", "setchannellog", "setchatmod", "setdailyreportrole", "setmainchannel", "setmedia", "setmemberlog", "setmessagelog", "setminreqchat", "setminreqvc", "setmodalert", "setmodlogs", "setnick", "setrolelog", "setvcmod", "setvoicelog", "slowmode", "timeout", "unban", "undeveloper", "unlock", "unmute", "untimeout", "unwarn", "voicelog", "warn", "warns", "w", "setspecialwelcomechannel"
+  "activity", "addinsta", "afk", "autoroles", "ban", "channellog", "clear", "clearautoroles", "commands", "giverole", "insta", "kick", "listas", "lock", "memberlog", "messagelog", "modalertstatus", "modalerttest", "modpdf", "modlogs", "mute", "progress", "rank", "chatrank", "chatleaderboard", "chatlb", "purge", "removeas", "removeautorole", "removeinsta", "removemedia", "removerole", "resetalert", "rolelog", "setalerttime", "setas", "setasprogressviewchannel", "setautorole", "setchannellog", "setchatmod", "setdailyreportrole", "setmainchannel", "setmedia", "setmemberlog", "setmessagelog", "setminreqchat", "setminreqvc", "setmodalert", "setmodlogs", "setnick", "setrolelog", "setvcmod", "setvoicelog", "slowmode", "timeout", "unban", "undeveloper", "unlock", "unmute", "untimeout", "unwarn", "voicelog", "warn", "warns", "w", "setspecialwelcomechannel"
 ];
 const COMMAND_DEFAULT_DENIAL = "{user}, you don't have permission to use `{command}`.";
 const commandCooldowns = new Map();
@@ -460,16 +465,34 @@ function startHealthServer() {
       if (req.method === "GET") return sendProgressJson(200, { ok: true, settings: getProgressSettings(guildId) });
       if (req.method !== "PUT") return sendProgressJson(405, { ok: false, error: "Method not allowed" });
       try {
-        const body = await readJsonBody(req, 5000);
-        const channelId = String((body.settings || body).progressViewChannelId || "").trim();
-        if (channelId) {
-          if (!/^\d{17,20}$/.test(channelId)) return sendProgressJson(400, { ok: false, error: "Choose a valid text channel." });
-          const channel = await guild.channels.fetch(channelId).catch(() => null);
-          if (!channel || !channel.isTextBased() || typeof channel.send !== "function") return sendProgressJson(400, { ok: false, error: "Choose a sendable text channel in this server." });
+        const body = await readJsonBody(req, 12000);
+        const incoming = body.settings && typeof body.settings === "object" ? body.settings : body;
+        if (Object.prototype.hasOwnProperty.call(incoming, "progressViewChannelId")) {
+          const channelId = String(incoming.progressViewChannelId || "").trim();
+          if (channelId) {
+            if (!/^\d{17,20}$/.test(channelId)) return sendProgressJson(400, { ok: false, error: "Choose a valid text channel." });
+            const channel = await guild.channels.fetch(channelId).catch(() => null);
+            if (!channel || !channel.isTextBased() || typeof channel.send !== "function") return sendProgressJson(400, { ok: false, error: "Choose a sendable text channel in this server." });
+          }
+          setProgressViewChannel(guildId, channelId);
         }
-        setProgressViewChannel(guildId, channelId);
-        return sendProgressJson(200, { ok: true, settings: getProgressSettings(guildId) });
-      } catch (err) { return sendProgressJson(400, { ok: false, error: "Could not save progression channel." }); }
+        if (Object.prototype.hasOwnProperty.call(incoming, "chatLevelRoles")) {
+          const roleMap = incoming.chatLevelRoles && typeof incoming.chatLevelRoles === "object" ? incoming.chatLevelRoles : {};
+          const botMember = guild.members.me || await guild.members.fetchMe().catch(() => null);
+          if (!botMember?.permissions.has(PermissionFlagsBits.ManageRoles)) return sendProgressJson(403, { ok: false, error: "LEADER needs Manage Roles permission to assign chat-level roles." });
+          const validated = {};
+          for (const level of [1,5,10,15,20,25,30,35,40,45,50]) {
+            const roleId = String(roleMap[String(level)] || "").trim();
+            if (!roleId) { validated[String(level)] = ""; continue; }
+            if (!/^\d{17,20}$/.test(roleId)) return sendProgressJson(400, { ok: false, error: `Choose a valid Discord role for Level ${level}.` });
+            const role = await guild.roles.fetch(roleId).catch(() => null);
+            if (!role || role.id === guild.id || role.managed || role.position >= botMember.roles.highest.position) return sendProgressJson(400, { ok: false, error: `LEADER cannot assign the selected role for Level ${level}. Check role existence and role hierarchy.` });
+            validated[String(level)] = roleId;
+          }
+          setChatLevelRoles(guildId, validated);
+        }
+        return sendProgressJson(200, { ok: true, settings: getProgressSettings(guildId), chatLevel: getChatLevelConfig(guildId) });
+      } catch (err) { console.error("Progression/chat-level settings save failed:", err); return sendProgressJson(400, { ok: false, error: "Could not save progression settings or chat-level role mappings." }); }
     }
 
     // Shared dashboard configuration is stored by the bot process, not only in browser localStorage.
@@ -2587,9 +2610,56 @@ client.on(
       return;
     }
 
-    // Count every human message sent in the server, including command messages.
+    // Existing server activity analytics remain unchanged.
     recordMessageActivity(message.guild.id, message.author.id);
     recordModChatActivity(message);
+
+    // Chat-level progression: one eligible message per member every 60 seconds.
+    // Ignore empty/one-character messages and spam-like content; all role IDs are
+    // selected by the owner in the dashboard and are never created by the bot.
+    const chatText = String(message.content || "").trim();
+    if (chatText.length >= 2) {
+      const levelResult = recordChatLevelMessage(message.guild.id, message.author.id);
+      if (levelResult?.milestone) {
+        const config = getChatLevelConfig(message.guild.id);
+        const targetRoleId = config.roles[String(levelResult.milestone.level)] || "";
+        const mappedRoleIds = Object.values(config.roles).filter(Boolean);
+        if (targetRoleId) {
+          const member = message.member || await message.guild.members.fetch(message.author.id).catch(() => null);
+          const botMember = message.guild.members.me || await message.guild.members.fetchMe().catch(() => null);
+          const targetRole = await message.guild.roles.fetch(targetRoleId).catch(() => null);
+          if (member && targetRole && botMember?.permissions.has(PermissionFlagsBits.ManageRoles) && targetRole.position < botMember.roles.highest.position && !targetRole.managed) {
+            const removeIds = mappedRoleIds.filter(id => id !== targetRoleId && member.roles.cache.has(id));
+            if (removeIds.length) await member.roles.remove(removeIds, `Chat rank advanced to Level ${levelResult.milestone.level}`).catch(err => console.error("Chat rank old-role removal failed:", err.message));
+            if (!member.roles.cache.has(targetRoleId)) await member.roles.add(targetRole, `Unlocked chat rank Level ${levelResult.milestone.level}`).catch(err => console.error("Chat rank role assignment failed:", err.message));
+          }
+        }
+        const reward = levelResult.milestone.level === 40
+          ? "\n\n🎮 **Milestone perk unlocked:** Gameplay with **CTC KING LIVE** in Free Fire. Contact the server team to arrange it."
+          : levelResult.milestone.level === 50
+            ? "\n\n🔥 **Milestone perk unlocked:** A Free Fire friend request from **CTC KING LIVE**. Coordinate the request with the server team."
+            : "";
+        await message.channel.send({ embeds: [new EmbedBuilder().setColor(0x8B78FF).setTitle("🏆 Chat Rank Unlocked!").setDescription(`${message.author} reached **Level ${levelResult.milestone.level} – ${levelResult.milestone.title}**!\nTotal eligible messages: **${levelResult.messages.toLocaleString("en-US")}**.${reward}`).setFooter({ text: "LEADER • Chat Reputation" }).setTimestamp()], allowedMentions: { users: [message.author.id] } }).catch(err => console.error("Chat rank announcement failed:", err.message));
+      }
+    }
+
+    if (lowerContent === "?rank" || lowerContent === "?chatrank") {
+      const profile = getChatLevelProfile(message.guild.id, message.author.id);
+      const nextLine = profile.nextLevel ? `\nNext milestone: **Level ${profile.nextLevel} – ${profile.nextTitle}**\nEligible messages remaining: **${profile.messagesToNext.toLocaleString("en-US")}**` : "\n🏆 You have reached the maximum chat level.";
+      const embed = new EmbedBuilder().setColor(0x8B78FF).setTitle("🏆 Chat Rank • " + message.author.username).setDescription(`**${profile.title}**\nLevel **${profile.level}/50**\nEligible messages: **${profile.messages.toLocaleString("en-US")}**${nextLine}`).setThumbnail(message.author.displayAvatarURL({ size: 256 })).setFooter({ text: "LEADER • Chat Reputation" });
+      await message.reply({ embeds: [embed], allowedMentions: { repliedUser: false } }).catch(() => {});
+      return;
+    }
+    if (lowerContent === "?chatleaderboard" || lowerContent === "?chatlb") {
+      const leaders = getChatLevelLeaderboard(message.guild.id, 10);
+      if (!leaders.length) { await message.reply("No chat-level activity has been recorded yet.").catch(() => {}); return; }
+      const lines = await Promise.all(leaders.map(async (entry, index) => {
+        const user = await client.users.fetch(entry.userId).catch(() => null);
+        return `**${index + 1}.** ${user ? user.username : "Unknown member"} — Level **${entry.level} ${entry.title}** · ${entry.messages.toLocaleString("en-US")} messages`;
+      }));
+      await message.reply({ embeds: [new EmbedBuilder().setColor(0x8B78FF).setTitle("🏆 Chat Level Leaderboard").setDescription(lines.join("\n")).setFooter({ text: "LEADER • Top 10 members" })] }).catch(() => {});
+      return;
+    }
 
     // AFK system: any normal message removes the sender's AFK status.
     if (afkUsers.has(message.author.id) && !lowerContent.startsWith("?afk")) {
