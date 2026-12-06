@@ -2614,7 +2614,7 @@ client.on(
     recordMessageActivity(message.guild.id, message.author.id);
     recordModChatActivity(message);
 
-    // Chat-level progression: one eligible message per member every 60 seconds.
+    // Chat-level progression: one eligible message per member every 10 seconds.
     // Ignore empty/one-character messages and spam-like content; all role IDs are
     // selected by the owner in the dashboard and are never created by the bot.
     const chatText = String(message.content || "").trim();
@@ -2639,7 +2639,10 @@ client.on(
           : levelResult.milestone.level === 50
             ? "\n\n🔥 **Milestone perk unlocked:** A Free Fire friend request from **CTC KING LIVE**. Coordinate the request with the server team."
             : "";
-        await message.channel.send({ embeds: [new EmbedBuilder().setColor(0x8B78FF).setTitle("🏆 Chat Rank Unlocked!").setDescription(`${message.author} reached **Level ${levelResult.milestone.level} – ${levelResult.milestone.title}**!\nTotal eligible messages: **${levelResult.messages.toLocaleString("en-US")}**.${reward}`).setFooter({ text: "LEADER • Chat Reputation" }).setTimestamp()], allowedMentions: { users: [message.author.id] } }).catch(err => console.error("Chat rank announcement failed:", err.message));
+        // Level 1 is assigned silently; announcements begin from Level 5 onward.
+        if (levelResult.milestone.level > 1) {
+          await message.channel.send({ embeds: [new EmbedBuilder().setColor(0x8B78FF).setTitle("🏆 Chat Rank Unlocked!").setDescription(`${message.author} reached **Level ${levelResult.milestone.level} – ${levelResult.milestone.title}**!\nTotal eligible messages: **${levelResult.messages.toLocaleString("en-US")}**.${reward}`).setFooter({ text: "LEADER • Chat Reputation" }).setTimestamp()], allowedMentions: { users: [message.author.id] } }).catch(err => console.error("Chat rank announcement failed:", err.message));
+        }
       }
     }
 

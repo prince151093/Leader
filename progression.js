@@ -24,7 +24,7 @@ const CHAT_LEVELS = [
   { level: 45, title: "Icon", messages: 7850 },
   { level: 50, title: "Legend", messages: 10000 }
 ];
-const CHAT_MESSAGE_COOLDOWN_MS = 60 * 1000;
+const CHAT_MESSAGE_COOLDOWN_MS = 10 * 1000;
 
 let data = {};
 let saveTimer = null;
