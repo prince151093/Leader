@@ -1204,12 +1204,24 @@ client.on("warn", warning => {
   console.warn("DISCORD CLIENT WARNING:", warning);
 });
 
+let discordReadyWatchdog = null;
+let discordLoginStarted = false;
+let discordReady = false;
+
 client.on("debug", message => {
-  // discord.js debug output can contain the bot token during login.
-  // Never log authentication tokens or token-bearing debug messages.
+  // Avoid printing credentials while retaining useful gateway diagnostics.
   const msg = String(message);
-  if (/token|authorization|authenticate/i.test(msg)) return;
+  if (/token|authorization|authenticate/i.test(msg)) {
+    console.log("DISCORD DEBUG: [authentication detail redacted]");
+    return;
+  }
   console.log("DISCORD DEBUG:", msg);
+});
+
+client.on("shardError", (error, shardId) => {
+  console.error(
+    `DISCORD SHARD ERROR: shard=${shardId} name=${error?.name || "Error"} code=${error?.code || "unknown"} message=${error?.message || error}`
+  );
 });
 
 // Gateway lifecycle diagnostics
@@ -1907,6 +1919,11 @@ setInterval(() => {
 ========================= */
 
 client.once("clientReady", async () => {
+  discordReady = true;
+  if (discordReadyWatchdog) {
+    clearTimeout(discordReadyWatchdog);
+    discordReadyWatchdog = null;
+  }
   console.log(
     `DISCORD READY: Logged in as ${client.user.tag}`
   );
@@ -4479,14 +4496,35 @@ async function start() {
 
     console.log("START: Attempting Discord login...");
     const loginStartedAt = Date.now();
+    discordLoginStarted = true;
 
-    await client.login(
-      config.token
-    );
+    // This watchdog reports a stalled gateway connection without terminating
+    // the process or interrupting discord.js automatic reconnect behavior.
+    discordReadyWatchdog = setTimeout(() => {
+      if (!discordReady) {
+        console.error(
+          `DISCORD LOGIN WATCHDOG: no READY event received after ${Math.round((Date.now() - loginStartedAt) / 1000)}s; status=${client.ws.status}; shards=${client.ws.shards?.size ?? "unknown"}. The process remains running for Discord.js reconnects.`
+        );
+      }
+    }, 60000);
 
-    console.log(
-      `START: Discord login() completed in ${Date.now() - loginStartedAt}ms.`
-    );
+    try {
+      await client.login(config.token);
+      console.log(
+        `START: Discord login() completed in ${Date.now() - loginStartedAt}ms; waiting for clientReady.`
+      );
+    } catch (loginError) {
+      if (discordReadyWatchdog) {
+        clearTimeout(discordReadyWatchdog);
+        discordReadyWatchdog = null;
+      }
+      console.error("DISCORD LOGIN FAILED:", {
+        name: loginError?.name || "Error",
+        code: loginError?.code || "unknown",
+        message: loginError?.message || String(loginError)
+      });
+      throw loginError;
+    }
 
   } catch (err) {
 
