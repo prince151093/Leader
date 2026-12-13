@@ -1222,8 +1222,10 @@ client.on("debug", message => {
   // discord.js debug messages such as Identify/Heartbeat are useful when the
   // gateway has not emitted READY yet and do not contain the bot token.
   const msg = String(message)
-    .replace(/(authorization\\s*[:=]\\s*)([^\\s,;]+)/gi, "$1[REDACTED]")
-    .replace(/(token\\s*[:=]\\s*)([^\\s,;]+)/gi, "$1[REDACTED]");
+    // Redact the exact credential format emitted by discord.js.
+    .replace(/(provided\s+token\s*[:=]\s*)([^\s,;]+)/gi, "$1[REDACTED]")
+    .replace(/(authorization\s*[:=]\s*)([^\s,;]+)/gi, "$1[REDACTED]")
+    .replace(/(token\s*[:=]\s*)([^\s,;]+)/gi, "$1[REDACTED]");
   console.log("DISCORD DEBUG:", msg);
 });
 
