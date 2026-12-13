@@ -1073,7 +1073,16 @@ const client = new Client({
   ],
   partials: [
     Partials.Channel
-  ]
+  ],
+  // Bound REST and gateway handshake waits so a stalled connection reports
+  // a useful error instead of silently sitting in startup indefinitely.
+  rest: {
+    timeout: 20000,
+    retries: 3
+  },
+  ws: {
+    handshakeTimeout: 30000
+  }
 });
 
 
@@ -1209,12 +1218,12 @@ let discordLoginStarted = false;
 let discordReady = false;
 
 client.on("debug", message => {
-  // Avoid printing credentials while retaining useful gateway diagnostics.
-  const msg = String(message);
-  if (/token|authorization|authenticate/i.test(msg)) {
-    console.log("DISCORD DEBUG: [authentication detail redacted]");
-    return;
-  }
+  // Keep gateway diagnostics visible while redacting any credential-like value.
+  // discord.js debug messages such as Identify/Heartbeat are useful when the
+  // gateway has not emitted READY yet and do not contain the bot token.
+  const msg = String(message)
+    .replace(/(authorization\\s*[:=]\\s*)([^\\s,;]+)/gi, "$1[REDACTED]")
+    .replace(/(token\\s*[:=]\\s*)([^\\s,;]+)/gi, "$1[REDACTED]");
   console.log("DISCORD DEBUG:", msg);
 });
 
@@ -1225,6 +1234,10 @@ client.on("shardError", (error, shardId) => {
 });
 
 // Gateway lifecycle diagnostics
+client.on("shardCreate", shard => {
+  console.log(`DISCORD SHARD CREATED: shard=${shard.id}`);
+});
+
 client.on("shardReady", (id, unavailableGuilds) => {
   console.log(
     `DISCORD SHARD READY: shard=${id} unavailableGuilds=${unavailableGuilds ? unavailableGuilds.size : 0}`
@@ -4487,6 +4500,13 @@ async function start() {
   const startupStartedAt = Date.now();
 
   try {
+
+    if (!config.token || !String(config.token).trim()) {
+      throw new Error("DISCORD_TOKEN is missing. Add the bot token in Render Environment Variables.");
+    }
+    if (!config.clientId || !String(config.clientId).trim()) {
+      throw new Error("CLIENT_ID is missing. Add the Discord application ID in Render Environment Variables.");
+    }
 
     console.log("START: Initializing database...");
     await initDb();
