@@ -6,6 +6,7 @@ if (process.env.LEADER_SETTINGS_RESTORED !== "1") {
 /* Leader - Discord connection diagnostics enabled */
 const giveawayCommand = require("./src/commands/giveaway");
 const http = require("http");
+const https = require("https");
 const fs = require("fs");
 const path = require("path");
 const crypto = require("crypto");
@@ -1218,11 +1219,9 @@ let discordLoginStarted = false;
 let discordReady = false;
 
 client.on("debug", message => {
-  // Keep gateway diagnostics visible while redacting any credential-like value.
-  // discord.js debug messages such as Identify/Heartbeat are useful when the
-  // gateway has not emitted READY yet and do not contain the bot token.
+  // Discord.js can emit the token in a "Provided token:" debug message.
+  // Redact that form and other credential-like values before writing logs.
   const msg = String(message)
-    // Redact the exact credential format emitted by discord.js.
     .replace(/(provided\s+token\s*[:=]\s*)([^\s,;]+)/gi, "$1[REDACTED]")
     .replace(/(authorization\s*[:=]\s*)([^\s,;]+)/gi, "$1[REDACTED]")
     .replace(/(token\s*[:=]\s*)([^\s,;]+)/gi, "$1[REDACTED]");
@@ -4497,6 +4496,48 @@ client.on(
    START BOT
 ========================= */
 
+// Diagnostic-only HTTPS check. This uses the public Discord Gateway discovery
+// endpoint and never sends or prints the bot token. A failed probe does not stop
+// the bot; it allows the normal discord.js login attempt to continue.
+async function probeDiscordApiConnectivity() {
+  console.log("DISCORD NETWORK CHECK: testing https://discord.com/api/v10/gateway ...");
+
+  await new Promise(resolve => {
+    let finished = false;
+    const finish = () => {
+      if (finished) return;
+      finished = true;
+      resolve();
+    };
+
+    const request = https.get("https://discord.com/api/v10/gateway", response => {
+      let body = "";
+      response.setEncoding("utf8");
+      response.on("data", chunk => {
+        if (body.length < 4096) body += chunk;
+      });
+      response.on("end", () => {
+        let gatewayHost = "unavailable";
+        try {
+          const parsed = JSON.parse(body);
+          if (parsed.url) gatewayHost = new URL(parsed.url).host;
+        } catch {}
+        console.log(`DISCORD NETWORK CHECK: HTTP ${response.statusCode}; gatewayHost=${gatewayHost}`);
+        finish();
+      });
+    });
+
+    request.setTimeout(10000, () => {
+      console.error("DISCORD NETWORK CHECK: HTTPS request timed out after 10 seconds.");
+      request.destroy(new Error("Discord API HTTPS timeout"));
+    });
+    request.on("error", error => {
+      console.error(`DISCORD NETWORK CHECK FAILED: code=${error.code || "unknown"}; message=${error.message || error}`);
+      finish();
+    });
+  });
+}
+
 async function start() {
 
   const startupStartedAt = Date.now();
@@ -4515,6 +4556,9 @@ async function start() {
     console.log(
       `START: Database initialized in ${Date.now() - startupStartedAt}ms.`
     );
+
+    console.log("START: Running Discord network diagnostic...");
+    await probeDiscordApiConnectivity();
 
     console.log("START: Attempting Discord login...");
     const loginStartedAt = Date.now();
