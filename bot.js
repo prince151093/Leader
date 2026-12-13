@@ -1214,6 +1214,17 @@ client.on("warn", warning => {
   console.warn("DISCORD CLIENT WARNING:", warning);
 });
 
+// Report Discord REST rate limits without exposing request headers or credentials.
+client.rest.on("rateLimited", info => {
+  console.error("DISCORD REST RATE LIMITED:", {
+    route: info?.route || "unknown",
+    method: info?.method || "unknown",
+    timeToReset: info?.timeToReset ?? "unknown",
+    limit: info?.limit ?? "unknown",
+    global: info?.global === true
+  });
+});
+
 let discordReadyWatchdog = null;
 let discordLoginStarted = false;
 let discordReady = false;
@@ -4500,7 +4511,10 @@ client.on(
 // endpoint and never sends or prints the bot token. A failed probe does not stop
 // the bot; it allows the normal discord.js login attempt to continue.
 async function probeDiscordApiConnectivity() {
-  console.log("DISCORD NETWORK CHECK: testing https://discord.com/api/v10/gateway ...");
+  // Match the authenticated endpoint discord.js uses to discover the bot gateway.
+  // Never log the Authorization header, token, or raw response body.
+  const endpoint = "https://discord.com/api/v10/gateway/bot";
+  console.log("DISCORD NETWORK CHECK: testing authenticated GET /api/v10/gateway/bot ...");
 
   await new Promise(resolve => {
     let finished = false;
@@ -4510,26 +4524,46 @@ async function probeDiscordApiConnectivity() {
       resolve();
     };
 
-    const request = https.get("https://discord.com/api/v10/gateway", response => {
+    const request = https.get(endpoint, {
+      headers: {
+        Authorization: `Bot ${config.token}`,
+        "User-Agent": "DiscordBot (https://discord.com, 1.0)"
+      }
+    }, response => {
       let body = "";
       response.setEncoding("utf8");
       response.on("data", chunk => {
-        if (body.length < 4096) body += chunk;
+        if (body.length < 8192) body += chunk;
       });
       response.on("end", () => {
-        let gatewayHost = "unavailable";
-        try {
-          const parsed = JSON.parse(body);
-          if (parsed.url) gatewayHost = new URL(parsed.url).host;
-        } catch {}
-        console.log(`DISCORD NETWORK CHECK: HTTP ${response.statusCode}; gatewayHost=${gatewayHost}`);
+        const headers = response.headers || {};
+        const retryAfter = headers["retry-after"] || headers["x-ratelimit-reset-after"] || "none";
+        const rateLimitBucket = headers["x-ratelimit-bucket"] || "none";
+        const globalLimit = headers["x-ratelimit-global"] || "false";
+        let parsed = null;
+        try { parsed = JSON.parse(body); } catch {}
+
+        if (response.statusCode === 200 && parsed) {
+          const session = parsed.session_start_limit || {};
+          let gatewayHost = "unavailable";
+          try { gatewayHost = new URL(parsed.url).host; } catch {}
+          console.log(
+            `DISCORD NETWORK CHECK: HTTP 200; gatewayHost=${gatewayHost}; shards=${parsed.shards ?? "unknown"}; sessionRemaining=${session.remaining ?? "unknown"}; sessionResetAfterMs=${session.reset_after ?? "unknown"}`
+          );
+        } else {
+          const apiMessage = typeof parsed?.message === "string" ? parsed.message.slice(0, 300) : "unavailable";
+          const apiCode = parsed?.code ?? "unknown";
+          console.error(
+            `DISCORD NETWORK CHECK: HTTP ${response.statusCode}; message=${apiMessage}; discordCode=${apiCode}; retryAfter=${retryAfter}; globalRateLimit=${globalLimit}; rateLimitBucket=${rateLimitBucket}`
+          );
+        }
         finish();
       });
     });
 
-    request.setTimeout(10000, () => {
-      console.error("DISCORD NETWORK CHECK: HTTPS request timed out after 10 seconds.");
-      request.destroy(new Error("Discord API HTTPS timeout"));
+    request.setTimeout(12000, () => {
+      console.error("DISCORD NETWORK CHECK: authenticated HTTPS request timed out after 12 seconds.");
+      request.destroy(new Error("Discord authenticated gateway probe timeout"));
     });
     request.on("error", error => {
       console.error(`DISCORD NETWORK CHECK FAILED: code=${error.code || "unknown"}; message=${error.message || error}`);
