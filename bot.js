@@ -45,6 +45,7 @@ const config = require("./config");
 const { persistJsonFile, flushPersistentJson, uploadAudioAsset, downloadAudioAsset } = require("./persistent-json");
 
 const specialWelcome = require("./special-welcome");
+const antiNuke = require("./anti-nuke");
 
 const {
   getUser,
@@ -393,6 +394,40 @@ function startHealthServer() {
         presenceIntentRequired: true
       }));
       return;
+    }
+
+    if (pathname.startsWith("/api/anti-nuke")) {
+      setApiHeaders(res);
+      if (req.method === "OPTIONS") { res.writeHead(204); res.end(); return; }
+      const auth = String(req.headers.authorization || "");
+      const suppliedKey = auth.startsWith("Bearer ") ? auth.slice(7) : "";
+      if (!isValidDashboardKey(suppliedKey)) {
+        res.writeHead(DASHBOARD_API_KEY ? 401 : 503, { "Content-Type": "application/json; charset=utf-8" });
+        res.end(JSON.stringify({ ok: false, error: DASHBOARD_API_KEY ? "Unauthorized" : "Dashboard API is not configured." }));
+        return;
+      }
+      if (pathname !== "/api/anti-nuke") { res.writeHead(404); res.end(JSON.stringify({ ok: false, error: "Not found" })); return; }
+      const guildId = String(new URL(req.url, "http://localhost").searchParams.get("guildId") || "").trim();
+      if (!/^\d{17,20}$/.test(guildId)) { res.writeHead(400, { "Content-Type": "application/json; charset=utf-8" }); res.end(JSON.stringify({ ok: false, error: "Choose a valid Discord server." })); return; }
+      if (req.method === "GET") {
+        res.writeHead(200, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
+        res.end(JSON.stringify({ ok: true, settings: antiNuke.getSettings(guildId) })); return;
+      }
+      if (req.method === "PUT") {
+        try {
+          const body = await readJsonBody(req);
+          const settings = antiNuke.saveSettings(guildId, body.settings || body);
+          await persistJsonFile(path.join(__dirname, "anti-nuke-settings.json"), JSON.parse(fs.readFileSync(path.join(__dirname, "anti-nuke-settings.json"), "utf8")));
+          res.writeHead(200, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
+          res.end(JSON.stringify({ ok: true, settings }));
+          console.log(`[ANTI-NUKE] Dashboard saved settings for ${guildId}; enabled=${settings.enabled}`);
+        } catch (err) {
+          res.writeHead(400, { "Content-Type": "application/json; charset=utf-8" });
+          res.end(JSON.stringify({ ok: false, error: "Could not save Anti-Nuke settings." }));
+        }
+        return;
+      }
+      res.writeHead(405, { "Content-Type": "application/json; charset=utf-8" }); res.end(JSON.stringify({ ok: false, error: "Method not allowed" })); return;
     }
 
     if (pathname.startsWith("/api/anti-spam")) {
@@ -1070,7 +1105,8 @@ const client = new Client({
     GatewayIntentBits.GuildMessages,
     GatewayIntentBits.MessageContent,
     GatewayIntentBits.GuildVoiceStates,
-    GatewayIntentBits.GuildPresences
+    GatewayIntentBits.GuildPresences,
+    GatewayIntentBits.GuildModeration
   ],
   partials: [
     Partials.Channel
@@ -1086,6 +1122,8 @@ const client = new Client({
   }
 });
 
+
+antiNuke.attach(client);
 
 /* =========================
    ENVIRONMENT-BASED VC ROLE
